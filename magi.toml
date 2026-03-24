@@ -1,0 +1,7 @@
+[package]
+name = "speaker"
+version = "0.1.0"
+description = "Audio playback, sound effects, and waveform generation"
+magi = ">=0.9.0"
+
+[dependencies]

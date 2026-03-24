@@ -1,0 +1,218 @@
+// speaker — audio playback for MAGI
+//
+// Generates and plays audio via system audio (aplay/paplay on Linux).
+// Supports PCM waveform generation, WAV file creation, and playback.
+//
+// Usage:
+//   use speaker::*;
+//   beep(440, 500);          // 440Hz for 500ms
+//   play_wav("sound.wav");
+
+use std::fs::*;
+use std::math::*;
+use std::process::*;
+
+const SAMPLE_RATE = 44100;
+const BITS_PER_SAMPLE = 16;
+const NUM_CHANNELS = 1;
+
+// Generate a sine wave as PCM samples
+fn generate_sine(frequency, duration_ms) {
+    let num_samples = SAMPLE_RATE * duration_ms / 1000;
+    let mut samples = [];
+    for (let mut i = 0; i < num_samples; i += 1) {
+        let t = i / SAMPLE_RATE;
+        let value = sin(2.0 * math_pi * frequency * t);
+        let sample = (value * 32767.0).floor();
+        samples.push(sample);
+    }
+    samples
+}
+
+// Generate a square wave
+fn generate_square(frequency, duration_ms) {
+    let num_samples = SAMPLE_RATE * duration_ms / 1000;
+    let mut samples = [];
+    for (let mut i = 0; i < num_samples; i += 1) {
+        let t = i / SAMPLE_RATE;
+        let phase = (t * frequency) % 1.0;
+        let sample = if phase < 0.5 { 32767 } else { -32767 };
+        samples.push(sample);
+    }
+    samples
+}
+
+// Generate a sawtooth wave
+fn generate_sawtooth(frequency, duration_ms) {
+    let num_samples = SAMPLE_RATE * duration_ms / 1000;
+    let mut samples = [];
+    for (let mut i = 0; i < num_samples; i += 1) {
+        let t = i / SAMPLE_RATE;
+        let phase = (t * frequency) % 1.0;
+        let sample = ((phase * 2.0 - 1.0) * 32767.0).floor();
+        samples.push(sample);
+    }
+    samples
+}
+
+// Generate silence
+fn generate_silence(duration_ms) {
+    let num_samples = SAMPLE_RATE * duration_ms / 1000;
+    let mut samples = [];
+    for (let mut i = 0; i < num_samples; i += 1) {
+        samples.push(0);
+    }
+    samples
+}
+
+// Encode PCM samples as WAV file bytes
+fn encode_wav(samples) {
+    let data_size = samples.len() * 2; // 16-bit samples
+    let file_size = 36 + data_size;
+    let mut wav = [];
+
+    // RIFF header
+    wav.push(82); wav.push(73); wav.push(70); wav.push(70); // "RIFF"
+    // File size - 8 (little-endian u32)
+    wav.push(file_size % 256);
+    wav.push((file_size / 256) % 256);
+    wav.push((file_size / 65536) % 256);
+    wav.push((file_size / 16777216) % 256);
+    wav.push(87); wav.push(65); wav.push(86); wav.push(69); // "WAVE"
+
+    // fmt chunk
+    wav.push(102); wav.push(109); wav.push(116); wav.push(32); // "fmt "
+    wav.push(16); wav.push(0); wav.push(0); wav.push(0); // chunk size = 16
+    wav.push(1); wav.push(0); // PCM format
+    wav.push(NUM_CHANNELS); wav.push(0); // channels
+    // Sample rate (little-endian u32)
+    wav.push(SAMPLE_RATE % 256);
+    wav.push((SAMPLE_RATE / 256) % 256);
+    wav.push((SAMPLE_RATE / 65536) % 256);
+    wav.push(0);
+    // Byte rate = sample_rate * channels * bits/8
+    let byte_rate = SAMPLE_RATE * NUM_CHANNELS * BITS_PER_SAMPLE / 8;
+    wav.push(byte_rate % 256);
+    wav.push((byte_rate / 256) % 256);
+    wav.push((byte_rate / 65536) % 256);
+    wav.push(0);
+    // Block align = channels * bits/8
+    let block_align = NUM_CHANNELS * BITS_PER_SAMPLE / 8;
+    wav.push(block_align); wav.push(0);
+    wav.push(BITS_PER_SAMPLE); wav.push(0); // bits per sample
+
+    // data chunk
+    wav.push(100); wav.push(97); wav.push(116); wav.push(97); // "data"
+    wav.push(data_size % 256);
+    wav.push((data_size / 256) % 256);
+    wav.push((data_size / 65536) % 256);
+    wav.push((data_size / 16777216) % 256);
+
+    // PCM samples (16-bit little-endian)
+    for sample in samples {
+        let s = if sample > 32767 { 32767 } else if sample < -32768 { -32768 } else { sample };
+        let unsigned = if s < 0 { s + 65536 } else { s };
+        wav.push(unsigned % 256);
+        wav.push((unsigned / 256) % 256);
+    }
+
+    wav
+}
+
+// Save WAV data to file
+fn save_wav(filename, samples) {
+    let wav_data = encode_wav(samples);
+    let mut bytes = [];
+    for b in wav_data { bytes.push(b); }
+    fs_write(filename, bytes);
+}
+
+// Play a WAV file using system audio player
+fn play_wav(filename) {
+    // Try aplay (ALSA), then paplay (PulseAudio), then afplay (macOS)
+    let result = exec_status("aplay", [filename]);
+    if result != 0 {
+        let result2 = exec_status("paplay", [filename]);
+        if result2 != 0 {
+            exec_status("afplay", [filename]);
+        }
+    }
+}
+
+// Generate and play a tone
+fn beep(frequency, duration_ms) {
+    let samples = generate_sine(frequency, duration_ms);
+    let tmpfile = "/tmp/magi_beep.wav";
+    save_wav(tmpfile, samples);
+    play_wav(tmpfile);
+}
+
+// Play a sequence of notes
+// notes = [{"freq": 440, "dur": 200}, {"freq": 0, "dur": 100}, ...]
+fn play_sequence(notes) {
+    let mut all_samples = [];
+    for note in notes {
+        let samples = if note.freq == 0 {
+            generate_silence(note.dur)
+        } else {
+            generate_sine(note.freq, note.dur)
+        };
+        for s in samples { all_samples.push(s); }
+    }
+    let tmpfile = "/tmp/magi_sequence.wav";
+    save_wav(tmpfile, all_samples);
+    play_wav(tmpfile);
+}
+
+// Musical note frequencies (A4 = 440Hz)
+const NOTE_C4 = 262;
+const NOTE_D4 = 294;
+const NOTE_E4 = 330;
+const NOTE_F4 = 349;
+const NOTE_G4 = 392;
+const NOTE_A4 = 440;
+const NOTE_B4 = 494;
+const NOTE_C5 = 523;
+const NOTE_REST = 0;
+
+// Mix two sample arrays together
+fn mix(samples1, samples2) {
+    let len = if samples1.len() > samples2.len() { samples1.len() } else { samples2.len() };
+    let mut mixed = [];
+    for (let mut i = 0; i < len; i += 1) {
+        let s1 = if i < samples1.len() { samples1[i] } else { 0 };
+        let s2 = if i < samples2.len() { samples2[i] } else { 0 };
+        let combined = (s1 + s2) / 2;
+        mixed.push(combined);
+    }
+    mixed
+}
+
+// Apply volume to samples (0.0 to 1.0)
+fn volume(samples, level) {
+    samples.map(|s| (s * level).floor())
+}
+
+// Fade in over duration
+fn fade_in(samples, fade_ms) {
+    let fade_samples = SAMPLE_RATE * fade_ms / 1000;
+    let mut result = [];
+    for (let mut i = 0; i < samples.len(); i += 1) {
+        let factor = if i < fade_samples { i / fade_samples } else { 1.0 };
+        result.push((samples[i] * factor).floor());
+    }
+    result
+}
+
+// Fade out over duration
+fn fade_out(samples, fade_ms) {
+    let fade_samples = SAMPLE_RATE * fade_ms / 1000;
+    let total = samples.len();
+    let mut result = [];
+    for (let mut i = 0; i < total; i += 1) {
+        let remaining = total - i;
+        let factor = if remaining < fade_samples { remaining / fade_samples } else { 1.0 };
+        result.push((samples[i] * factor).floor());
+    }
+    result
+}
